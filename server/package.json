@@ -1,0 +1,17 @@
+{
+  "name": "matchbook-server",
+  "version": "1.0.0",
+  "description": "MatchBook core matching engines, REST API, and benchmark suite",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test tests/engine.test.js",
+    "bench": "node --expose-gc bench/benchmark.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^5.1.0"
+  }
+}
