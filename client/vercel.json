@@ -1,0 +1,9 @@
+
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://matchbook-exchange.onrender.com/api/:path*"
+    }
+  ]
+}
