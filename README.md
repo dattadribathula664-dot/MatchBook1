@@ -1,218 +1,590 @@
 # MatchBook — Electronic Exchange Price-Time Priority Matching Engine
 
-MatchBook is a full-stack limit order book matching engine that implements strict **Price-Time Priority** matching (modeled after how electronic equity and crypto exchanges like Nasdaq, NSE/BSE, and Coinbase execute orders). It implements both a **Naive array-scan baseline** and an **Optimized engine** backed by **self-balancing AVL trees, doubly-linked list FIFO queues, and a hash map**, verified for exact trade-log and order-book parity and benchmarked across scales up to **1,000,000 order events**.
+<p align="center">
+  <a href="https://matchbook-exchange-app.vercel.app"><strong>🌐 Live Demo</strong></a> •
+  <a href="https://matchbook-exchange.onrender.com/api/health"><strong>⚙️ Backend API</strong></a> •
+  <a href="https://github.com/dattadribathula664-dot/MatchBook1"><strong>💻 GitHub Repository</strong></a>
+</p>
+
+## 🚀 Live Deployment
+
+| Component | Platform | URL |
+|---|---|---|
+| Frontend | Vercel | https://matchbook-exchange-app.vercel.app |
+| Backend API | Render | https://matchbook-exchange.onrender.com |
+| Backend Health | Render | https://matchbook-exchange.onrender.com/api/health |
+| Source Code | GitHub | https://github.com/dattadribathula664-dot/MatchBook1 |
 
 ---
 
-## Table of Contents
-1. [Problem Statement](#problem-statement)
-2. [Algorithm & Data Structures](#algorithm--data-structures)
-3. [Time & Space Complexity](#time--space-complexity)
-4. [Trade-Offs & Key Engineering Decisions](#trade-offs--key-engineering-decisions)
-5. [Benchmark Results (Actual Measurements)](#benchmark-results-actual-measurements)
-6. [Screenshots](#screenshots)
-7. [Project Structure](#project-structure)
-8. [Local Setup & Scripts](#local-setup--scripts)
-9. [API Endpoints](#api-endpoints)
-10. [Deployment Guide (Free Tier)](#deployment-guide-free-tier)
-11. [Interview Prep Notes](#interview-prep-notes)
+## 📌 1. Project Overview
 
----
+**MatchBook** is a full-stack electronic stock exchange simulator that demonstrates how buyers and sellers are automatically matched in a financial marketplace using a Price-Time Priority algorithm.
 
-## Problem Statement
+The project simulates the core functionality of an electronic trading exchange by allowing users to place buy and sell limit orders. The matching engine automatically compares incoming orders with existing orders and executes trades whenever compatible buy and sell prices are found.
 
-An electronic limit order matching engine maintains two sides of an order book:
-- **Buy Book (Bids):** Highest limit price gets priority.
-- **Sell Book (Asks):** Lowest limit price gets priority.
-- **FIFO Tie-Break (Time Priority):** At the same price level, the earliest arriving order executes first.
+The main objective of this project is to understand how electronic exchanges process orders efficiently while maintaining fairness, accuracy, and performance.
 
-When a new order arrives:
-1. Check if it can cross the best opposite-side price (`BUY price ≥ SELL price`).
-2. Match against the oldest resting order at that best price, **executing at the resting (maker) order's price**.
-3. Handle partial fills by decrementing remaining quantities until either the incoming order fills completely or no compatible resting order remains.
-4. Add any remaining quantity to the book at its limit price.
+MatchBook implements two different matching engines:
 
-> **Educational Scope:** MatchBook models core price-time priority matching with limit orders and cancellations. It intentionally omits authentication, reserve/iceberg orders, self-trade prevention, and exchange-specific parity rules.
+- **Naive Matching Engine:** Uses array-based scanning to find matching orders.
+- **Optimized Matching Engine:** Uses AVL Trees, Doubly Linked Lists, and Hash Maps to improve matching and cancellation performance.
 
----
+Both engines are designed to follow the same Price-Time Priority rules, allowing their outputs to be compared and tested for correctness.
 
-## Algorithm & Data Structures
+The system also includes benchmarking functionality to evaluate performance at different order-event scales, including up to 1,000,000 events.
 
-### 1. Naive Baseline (`server/src/engine/naiveEngine.js`)
-- Stores resting BUY and SELL orders in plain arrays.
-- Every incoming order repeatedly scans the entire opposite-side array to find the best compatible price and earliest timestamp.
-- Cancellations scan both arrays linearly.
+## 🎯 2. Problem Statement
 
-### 2. Optimized Engine (`server/src/engine/optimizedEngine.js`)
-- **Two Self-Balancing AVL Trees** (`avlTree.js`) — `bids` and `asks` keyed by positive integer price ticks. Strictly enforces `|height(left) - height(right)| ≤ 1` via `LL`, `RR`, `LR`, and `RL` rotations.
-- **Doubly-Linked List FIFO Queue per Price Level** (`fifoQueue.js`) — `enqueue` (O(1) tail), `dequeue` (O(1) head), `peek` (O(1) head), and `remove(node)` (O(1) arbitrary mid-queue unlink).
-- **Hash Map (`Map<orderId, orderNode>`)** — instant O(1) lookup by order ID for cancellation without scanning the queue.
-- **Cached Best Bid & Best Ask Levels** — updated only when a better price level is inserted or the current best level empties, enabling **O(1)** top-of-book access.
-- **Integer Price Ticks Only** — eliminates IEEE 754 floating-point precision bugs (e.g., `0.1 + 0.2 !== 0.3`).
+In an electronic stock exchange, thousands of buy and sell orders may arrive continuously. The exchange must process these orders efficiently and fairly.
 
-```mermaid
-flowchart LR
-  ID["orderId (Hash Map)"] -->|"O(1) lookup"| NODE["Order Node (prev / next / level)"]
-  AVL["AVL Tree (Price Levels)"] -->|"O(log P)"| LVL["Price Level (totalQty)"]
-  LVL --> Q["Doubly-Linked List FIFO Queue"]
-  Q --> NODE
-  BEST["Cached bestBid / bestAsk"] -->|"O(1)"| LVL
-```
+The matching engine must follow two important rules:
 
----
+1. **Price Priority:** The best available price receives priority.
+   - Highest buy price has priority.
+   - Lowest sell price has priority.
 
-## Time & Space Complexity
+2. **Time Priority:** When multiple orders have the same price, the order that arrived first gets priority.
 
-Let **N** = total resting orders, **P** = distinct active price levels, **F** = individual resting orders filled by an incoming order, **L** = price levels consumed by that order.
+For example:
 
-| Operation | Naive (Array Scan) | Optimized (AVL + FIFO DLL + Hash Map) |
-| --- | --- | --- |
-| Add resting order | `O(1)` | `O(log P)` (`O(1)` if level exists) |
-| Find best opposite price | `O(N)` | `O(log P)` (`O(1)` cached) |
-| Match one incoming order | `O(N × F)` worst case | `O(log P + F + L)` |
-| Cancel by order ID | `O(N)` | `O(1)` lookup + `O(1)` unlink + `O(log P)` if level empties |
-| Retrieve best bid / ask | `O(N)` | `O(1)` cached (`O(log P)` tree min/max) |
-| Auxiliary space | `O(N)` | `O(N + P)` |
+- Buyer A places a buy order at ₹100.
+- Buyer B places a buy order at ₹105.
+- Buyer C places a buy order at ₹105.
 
----
+Buyer B gets priority over Buyer A because ₹105 is the higher bid. Buyer B also gets priority over Buyer C because Buyer B placed the order earlier.
 
-## Trade-Offs & Key Engineering Decisions
+A trade occurs when the highest available buy price is greater than or equal to the lowest available sell price.
 
-1. **Speed vs. Memory Overhead:** Maintaining AVL tree nodes, `prev`/`next`/`level` pointers, and a hash map increases heap usage slightly compared to flat arrays (`34.07 MB` vs `24.65 MB` delta at 100K events), while delivering **106.49× higher throughput** (`1,122,413` vs `10,527` ops/sec).
-2. **AVL Tree vs. Red-Black Tree:** AVL trees stay slightly tighter balanced (`1.44 log₂ P` max height vs `2 log₂ P`), favoring read/lookup-heavy best-price traversal at the cost of marginally more rotations during delete-heavy workloads.
-3. **Integer Price Ticks vs. Floating Point:** Prices are strictly validated as positive safe integers (`Number.isSafeInteger`), preventing rounding errors during tree key comparison and trade execution.
-4. **Rolling Trade Checksum for Large Parity Checks:** Both engines maintain an incremental FNV-1a rolling checksum over every `(makerId, takerId, price, qty)` trade, proving exact trade-log and final book-state parity at scale without retaining millions of trade objects in memory.
-5. **Streaming Deterministic PRNG (Mulberry32):** Both engines process the exact same seeded event stream (`40%` initial resting limit orders, `30%` marketable crossing orders, `15%` cancellations, `15%` additional limit orders), mixing identical-price clusters, wide spreads, partial fills, and multi-level sweep orders.
+The challenge is to implement this process while maintaining correct order execution and improving performance as the number of orders increases.
 
----
+## ⚙️ 3. How MatchBook Works
 
-## Benchmark Results (Actual Measurements)
+The application follows a simple order-processing workflow.
 
-Measured using `npm run bench` (`node --expose-gc server/bench/benchmark.js`) on **Node v26.15.1**, **13th Gen Intel Core i7-13620H (16 cores)**, **seed `20261227`**, **5 runs per scale**. Full raw JSON is saved in [`server/bench/results.json`](server/bench/results.json).
+1. A user places a BUY or SELL limit order.
+2. The backend receives the order through an API request.
+3. The matching engine checks the best available opposite-side order.
+4. It compares the incoming order price with the opposite order price.
+5. If the prices are compatible, a trade is executed.
+6. If the incoming order is only partially filled, the remaining quantity continues matching.
+7. If any quantity remains after matching, it is added to the order book.
+8. The updated order book and trade information are returned to the frontend.
 
-| Scale (Events / Target Active) | Naive Avg Time (ms) | Optimized Avg Time (ms) | Speedup | Naive Ops/sec | Optimized Ops/sec | Opt Ins / Match / Cxl (µs) | Opt / Naive Heap Delta (MB) | Trades | Partial Fills | Max Active | Parity |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| **10K / 1K** | 28.92 (5x) | **15.79** (5x) | **1.83×** | 346,786 | **657,141** | 1.16 / 1.08 / 0.47 | 3.35 / 3.83 | 4,657 | 2,489 | 2,630 | Verified |
-| **50K / 10K** | 1,517.59 (5x) | **57.09** (5x) | **26.58×** | 33,007 | **910,842** | 0.84 / 0.64 / 0.65 | 14.71 / 13.20 | 23,100 | 12,579 | 13,569 | Verified |
-| **100K / 25K** | 9,499.18 (1x) | **89.20** (5x) | **106.49×** | 10,527 | **1,122,413** | 0.77 / 0.38 / 0.58 | 34.07 / 24.65 | 46,063 | 24,924 | 27,208 | Verified |
-| **500K / 100K** | >25s budget* | **573.80** (5x) | — | — | **873,810** | 1.04 / 0.42 / 0.81 | 65.23 / — | 230,964 | 125,195 | 135,603 | Opt Only |
-| **1M / 200K** | skipped* | **1,345.93** (5x) | — | — | **747,748** | 1.20 / 0.52 / 0.97 | 114.43 / — | 462,901 | 250,385 | 271,067 | Opt Only |
+### Example: Order Matching
 
-> \* At `500K / 100K`, the Naive implementation hit the 25-second single-run safety budget after processing `100,000 / 500,000` events in `28,242.57 ms`, confirming its quadratic degradation as active book depth grows.
+Suppose the order book contains:
 
-### Key Takeaway (Resume Bullet)
-> Engineered a limit order matching engine using self-balancing AVL trees, doubly-linked list FIFO queues, and hash-based order lookup, implementing price-time priority and partial fills while processing **1,000,000 order events** at **~748K orders/second** (peaking at **1.12M orders/second** and **106.49× faster** than naive array scanning at 100K events).
+| Order | Side | Price | Quantity |
+|---|---|---:|---:|
+| Buyer A | BUY | ₹105 | 10 |
+| Seller A | SELL | ₹100 | 5 |
 
----
+Since the highest buy price (₹105) is greater than the lowest sell price (₹100), a trade can occur.
 
-## Screenshots
+**Trade Execution:**
 
-### Benchmark Dashboard (Throughput, Log-Scale Time, Split Latency & Memory)
-![MatchBook Benchmark Dashboard](screenshots/benchmark-dashboard.png)
+- Execution price: ₹100
+- Executed quantity: 5
+- Remaining BUY quantity: 5
 
----
+The trade executes at the resting order's price (the maker price).
 
-## Project Structure
+### Important Matching Rules
+
+- Highest bid gets priority.
+- Lowest ask gets priority.
+- Earlier orders get priority at the same price.
+- Partial order execution is supported.
+- Remaining quantities stay in the order book.
+- Orders can be cancelled.
+- The matching engine maintains the correct order-book state.
+
+## 🧠 4. Algorithm and Data Structures
+
+MatchBook implements two different approaches to solve the same order-matching problem.
+
+### A. Naive Matching Engine
+
+The naive engine uses arrays to store buy and sell orders.
+
+**How it works:**
+
+- Stores orders in arrays.
+- Scans the opposite-side orders to find a compatible order.
+- Selects the best available price.
+- Uses arrival order to resolve orders at the same price.
+- Executes trades and updates remaining quantities.
+- Uses linear searching to locate orders for cancellation.
+
+**Advantages:**
+- Simple to understand and implement.
+- Useful as a baseline for performance comparison.
+- Helps verify the correctness of the optimized engine.
+
+**Disadvantages:**
+- Requires scanning multiple orders.
+- Performance decreases as the order book grows.
+- Cancellation requires linear searching.
+
+### B. Optimized Matching Engine
+
+The optimized engine uses advanced data structures to improve order-processing performance.
+
+It uses three main data structures:
+
+**1. AVL Tree**
+
+AVL Trees are self-balancing binary search trees used to organize price levels.
+
+- Buy-side orders are organized by price.
+- Sell-side orders are organized by price.
+- The best bid and best ask can be accessed efficiently.
+- AVL rotations maintain tree balance.
+
+The implementation supports:
+- Left Rotation
+- Right Rotation
+- Left-Right Rotation
+- Right-Left Rotation
+
+**2. Doubly Linked List**
+
+A Doubly Linked List is used to maintain FIFO order queues at each price level.
+
+- New orders are added at the end of the queue.
+- The oldest order is processed first.
+- Each order maintains previous and next pointers.
+- Orders can be removed efficiently.
+
+This maintains Time Priority for orders with identical prices.
+
+**3. Hash Map**
+
+A Hash Map stores the relationship between order IDs and their corresponding order nodes.
+
+- Provides fast order lookup.
+- Supports efficient order cancellation.
+- Avoids scanning the complete order book to find an order.
+
+**Additional Optimizations:**
+
+- Cached best bid and best ask values.
+- Integer price ticks to avoid floating-point precision issues.
+- Efficient order insertion and removal.
+- Deterministic benchmark event generation.
+
+## 📊 5. Time and Space Complexity
+
+Let:
+
+- N = Total number of orders.
+- P = Number of unique price levels.
+- F = Number of fills.
+- L = Number of price levels removed or updated during matching.
+
+| Operation | Naive Engine | Optimized Engine |
+|---|---|---|
+| Add resting order | O(1) | O(log P), or O(1) at an existing price level |
+| Find best opposite order | O(N) | O(1) cached / O(log P) |
+| Matching | O(N × F) worst-case style scanning | O(log P + F + L) |
+| Cancel order | O(N) | O(1) lookup and unlink, plus O(log P) if a price level becomes empty |
+| Get best bid/ask | O(N) | O(1) cached |
+| Space complexity | O(N) | O(N + P) |
+
+The optimized engine reduces unnecessary scanning by organizing orders using suitable data structures.
+
+## 🔄 6. Trade-Offs and Engineering Decisions
+
+The project explores several important software engineering decisions.
+
+### Why AVL Trees?
+
+AVL Trees maintain a strict balance, ensuring predictable logarithmic operations for price-level insertion, deletion, and lookup.
+
+### Why Doubly Linked Lists?
+
+They maintain FIFO order at each price level and allow efficient removal of orders when their node references are available.
+
+### Why Hash Maps?
+
+They provide fast order-ID lookup and avoid searching through the entire order book during cancellation.
+
+### Why Integer Price Ticks?
+
+Floating-point calculations can introduce precision errors. Converting prices into integer ticks helps maintain accurate price comparisons.
+
+The implementation uses safe-integer validation to avoid unsupported integer values.
+
+### Why Two Matching Engines?
+
+The naive engine provides a baseline implementation. The optimized engine demonstrates how appropriate data structures can improve performance while preserving the same matching behavior.
+
+### Correctness Verification
+
+The project uses parity testing to compare the naive and optimized implementations.
+
+It also uses a rolling FNV-1a checksum to help validate generated results and a deterministic seeded event generator using Mulberry32.
+
+## 🚀 7. Benchmark Results
+
+The project includes a benchmarking system to compare the naive and optimized matching engines under different workloads.
+
+The benchmark evaluates:
+- Order-processing throughput.
+- Execution time.
+- Memory usage.
+- Performance at different event counts.
+- Correctness through parity checks.
+
+### Actual Benchmark Highlights
+
+| Metric | Naive Engine | Optimized Engine |
+|---|---:|---:|
+| Throughput at 100K events | 10,527 ops/sec | 1,122,413 ops/sec |
+| Memory usage at 100K events | 34.07 MB | 24.65 MB |
+| Performance improvement | — | 106.49× |
+
+The benchmark also includes workloads of:
+
+- 10,000 events
+- 50,000 events
+- 100,000 events
+- 500,000 events
+- 1,000,000 events
+
+**Note:** Parity was verified at the tested lower scales, while larger workloads were used for optimized-engine performance testing. Refer to the benchmark output for the exact results at each scale.
+
+### Benchmark Environment
+
+- Runtime: Node.js v26.15.1
+- Processor: Intel Core i7-13620H
+- Seed: 20261227
+- Runs: 5
+
+Benchmark results may vary depending on the hardware and runtime environment.
+
+## 🛠️ 8. Technology Stack
+
+### Frontend
+- React.js
+- Vite
+- JavaScript
+- HTML5
+- CSS3
+
+### Backend
+- Node.js
+- Express.js
+- JavaScript
+- REST API
+
+### Algorithms and Data Structures
+- Price-Time Priority
+- AVL Trees
+- Doubly Linked Lists
+- Hash Maps
+- FIFO Queues
+- FNV-1a Checksum
+- Mulberry32 Random Number Generator
+
+### Development and Deployment Tools
+- Visual Studio Code
+- Git
+- GitHub
+- npm
+- Vercel
+- Render
+
+## 📁 9. Project Structure
 
 ```text
-matchbook/
-├── package.json              # Root scripts (install:all, test, bench, build, start)
-├── render.yaml               # Free-tier single-service Render blueprint
+MatchBook/
+│
+├── client/
+│   ├── public/
+│   ├── src/
+│   │   ├── components/
+│   │   ├── pages/
+│   │   ├── App.jsx
+│   │   └── main.jsx
+│   ├── vercel.json
+│   ├── package.json
+│   └── vite.config.js
+│
 ├── server/
 │   ├── src/
 │   │   ├── engine/
-│   │   │   ├── types.js          # Side/EventType constants & integer tick validation
-│   │   │   ├── avlTree.js        # Self-balancing AVL tree (LL, RR, LR, RL rotations)
-│   │   │   ├── fifoQueue.js      # Doubly-linked list FIFO queue (O(1) remove)
-│   │   │   ├── naiveEngine.js    # Brute-force array-scan matching engine
-│   │   │   ├── optimizedEngine.js # AVL + FIFO DLL + HashMap + cached best level
-│   │   │   └── eventGenerator.js # Seeded deterministic 40/30/15/15 event stream
-│   │   ├── api/
-│   │   │   ├── routes.js         # REST API + live side-by-side benchmark runner
-│   │   │   └── scenarios.js      # Example 1, Example 2, Exercise, Seeded Depth
-│   │   └── server.js             # Express server (serves built client/dist in prod)
-│   ├── tests/
-│   │   └── engine.test.js        # 14 unit & differential parity tests
-│   └── bench/
-│       ├── benchmark.js          # Multi-scale 5-run benchmark CLI
-│       └── results.json          # Recorded benchmark output
-└── client/
-    └── src/
-        ├── App.jsx
-        ├── api.js
-        └── components/
-            ├── OrderBookPanel.jsx      # Bids/Asks depth ladder + spread + AVL height
-            ├── OrderForm.jsx           # Submit BUY/SELL, Cancel by ID, Scenarios, Burst
-            ├── TradeTape.jsx           # Executed trades & Resting FIFO queue inspector
-            ├── BenchmarkDashboard.jsx  # Recharts throughput, split latency, memory, live race
-            └── GuideTab.jsx            # Complexity table, Exercise walkthrough, Interview Q&A
+│   │   │   ├── naiveEngine.js
+│   │   │   └── optimizedEngine.js
+│   │   └── ...
+│   ├── package.json
+│   └── ...
+│
+├── benchmarks/
+│   ├── generate.js
+│   └── ...
+│
+├── screenshots/
+│   └── benchmark-dashboard.png
+│
+├── package.json
+├── render.yaml
+└── README.md
 ```
 
----
+*Note: This is a high-level project structure. Refer to the repository for the complete list of files.*
 
-## Local Setup & Scripts
+## 💻 10. Installation and Local Setup
+
+Follow these steps to run MatchBook on your local machine.
+
+### Prerequisites
+
+Install the following:
+
+- Node.js
+- npm
+- Git
+- Visual Studio Code
+
+### Step 1: Clone the Repository
 
 ```bash
-# 1. Install server and client dependencies
+git clone https://github.com/dattadribathula664-dot/MatchBook1.git
+```
+
+### Step 2: Open the Project
+
+```bash
+cd MatchBook1
+```
+
+### Step 3: Install Dependencies
+
+```bash
 npm run install:all
+```
 
-# 2. Run unit tests & differential parity suite (Naive === Optimized)
+### Step 4: Run Tests
+
+```bash
 npm test
+```
 
-# 3. Run the multi-scale benchmark suite (writes server/bench/results.json)
+### Step 5: Run Benchmarks
+
+```bash
 npm run bench
+```
 
-# 4. Build the React frontend into client/dist
+### Step 6: Build the Frontend
+
+```bash
 npm run build
+```
 
-# 5. Start the full-stack server (serves API + built UI on http://localhost:5000)
+### Step 7: Start the Application
+
+```bash
 npm start
 ```
 
-For hot-reload development, run backend and frontend in separate terminals:
-```bash
-npm run dev:server   # http://localhost:5000
-npm run dev:client   # http://localhost:5173 (proxies /api -> :5000)
+For development, use the development scripts provided in the root and client/server package files.
+
+Refer to the relevant `package.json` files for the exact available commands.
+
+## 🔌 11. API Endpoints
+
+The backend provides REST API endpoints for order management, order-book operations, scenarios, and benchmarking.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/health` | Check backend health |
+| GET | `/api/book` | Retrieve the current order book |
+| POST | `/api/orders` | Place a new order |
+| GET | `/api/orders/:id` | Retrieve order details |
+| POST | `/api/book/reset` | Reset the order book |
+| GET | `/api/scenarios` | Retrieve available scenarios |
+| POST | `/api/scenarios/:id/load` | Load a scenario |
+| POST | `/api/book/burst` | Process a burst of orders |
+| GET | `/api/benchmark/results` | Retrieve benchmark results |
+| POST | `/api/benchmark/run` | Run a benchmark |
+
+The API is designed to connect the React frontend with the Node.js matching engine.
+
+## ☁️ 12. Deployment Architecture
+
+MatchBook uses separate deployment platforms for the frontend and backend.
+
+### Frontend — Vercel
+
+The React application is deployed on Vercel.
+
+- Framework: Vite
+- Root Directory: `client`
+- Build Command: `npm run build`
+- Output Directory: `dist`
+
+Live Frontend:
+
+https://matchbook-exchange-app.vercel.app
+
+### Backend — Render
+
+The Node.js and Express.js backend is deployed on Render.
+
+Backend URL:
+
+https://matchbook-exchange.onrender.com
+
+Health Endpoint:
+
+https://matchbook-exchange.onrender.com/api/health
+
+### API Communication
+
+The frontend uses `client/vercel.json` to forward `/api/*` requests to the Render backend.
+
+This allows the frontend and backend to communicate through the deployed API route.
+
+**Deployment note:** Render free-tier services may take some time to wake up after inactivity.
+
+## 📸 13. Screenshots
+
+Add screenshots of your actual application and benchmark dashboard in the `screenshots/` folder.
+
+Example:
+
+```markdown
+![MatchBook Application](screenshots/matchbook-dashboard.png)
+
+![Benchmark Results](screenshots/benchmark-dashboard.png)
 ```
 
+These screenshots help demonstrate the user interface, order book, trades, and performance comparison.
+
+## 🧪 14. Testing and Validation
+
+Testing is an important part of the MatchBook project.
+
+The project includes:
+
+- Matching-engine correctness tests.
+- Price-Time Priority validation.
+- Order insertion and cancellation tests.
+- Partial-fill validation.
+- Order-book state verification.
+- Naive and optimized engine parity checks.
+- Benchmark performance testing.
+
+The goal is to ensure that optimization does not change the matching rules or expected trading behavior.
+
+## ⚖️ 15. Project Scope and Limitations
+
+MatchBook is an educational stock exchange simulator designed to demonstrate order matching and algorithm optimization.
+
+The current implementation focuses on:
+
+- Limit buy orders.
+- Limit sell orders.
+- Price-Time Priority.
+- Partial order execution.
+- Order cancellation.
+- Order-book management.
+- Performance benchmarking.
+
+It does not currently aim to implement every feature of a production stock exchange, such as:
+
+- Real-money trading.
+- Live market data integration.
+- Full exchange authentication and authorization.
+- Reserve or iceberg orders.
+- Self-trade prevention.
+- All exchange-specific matching and market-protection rules.
+
+## 🎓 16. What I Learned
+
+While developing MatchBook, I gained practical experience in:
+
+- Understanding how electronic stock exchanges match orders.
+- Implementing algorithms using JavaScript.
+- Working with AVL Trees and linked lists.
+- Understanding Hash Maps and FIFO queues.
+- Applying Price-Time Priority.
+- Designing and connecting REST APIs.
+- Building a frontend using React.
+- Developing backend services using Node.js and Express.
+- Comparing algorithm performance.
+- Writing tests and validating correctness.
+- Using Git and GitHub for version control.
+- Deploying full-stack applications using Vercel and Render.
+
+This project helped me understand how choosing the right data structures can significantly improve the performance of a software system.
+
+## 💡 17. Future Enhancements
+
+Possible future improvements include:
+
+- User authentication and account management.
+- Real-time order-book updates using WebSockets.
+- Live stock-market data integration.
+- Market orders and additional order types.
+- Interactive trading charts.
+- Trade history and portfolio management.
+- Improved monitoring and performance dashboards.
+- More extensive automated testing.
+
+## 🎤 18. Interview Explanation
+
+**What is MatchBook?**
+
+MatchBook is a full-stack electronic stock exchange simulator that demonstrates how buy and sell orders are matched using the Price-Time Priority algorithm.
+
+**What problem does it solve?**
+
+It simulates how an electronic exchange efficiently processes buy and sell orders while ensuring that the best price and earliest order receive priority.
+
+**What is the difference between the two engines?**
+
+The naive engine uses arrays and linear scanning, while the optimized engine uses AVL Trees, Doubly Linked Lists, and Hash Maps to improve order processing and cancellation performance.
+
+**Why did you use AVL Trees?**
+
+AVL Trees maintain balanced price levels and provide efficient insertion, deletion, and lookup operations.
+
+**Why did you use Doubly Linked Lists?**
+
+They maintain FIFO order at each price level and allow efficient insertion and removal of order nodes.
+
+**Why did you use Hash Maps?**
+
+Hash Maps provide fast order-ID lookup, making cancellation more efficient.
+
+**What is Price-Time Priority?**
+
+It means the best price receives priority, and when prices are equal, the order placed first gets priority.
+
+**What was the main learning outcome?**
+
+The main learning outcome was understanding how algorithms and data structures affect the performance of real-world systems.
+
 ---
 
-## API Endpoints
+## 👨‍💻 19. Developer
 
-| Method | Endpoint | Description |
-| --- | --- | --- |
-| `GET` | `/api/health` | Health check and active order count |
-| `GET` | `/api/book?depth=15&trades=50` | Full depth snapshot, resting FIFO queues, trades, stats |
-| `POST` | `/api/orders` | Submit a limit order `{ side, price, qty, id? }` (integer ticks) |
-| `DELETE` | `/api/orders/:id` | Cancel an active resting order in O(1) lookup + O(1) unlink |
-| `POST` | `/api/book/reset` | Clear the active order book |
-| `GET` | `/api/scenarios` | List built-in scenarios (Example 1, Example 2, Exercise, Live Book) |
-| `POST` | `/api/scenarios/:id/load` | Reset book and replay a scenario |
-| `POST` | `/api/book/burst` | Inject up to 5,000 deterministic events into the live book |
-| `GET` | `/api/benchmark/results` | Return recorded benchmark measurements (`results.json`) |
-| `POST` | `/api/benchmark/run` | Run a live Naive vs Optimized race (up to 25,000 events) with parity check |
+**Developed as a team project by a team of 3 members.**
+
+This project was developed as part of a practical software development project to explore algorithms, data structures, full-stack development, and performance optimization.
+
+**GitHub Repository:**  
+https://github.com/dattadribathula664-dot/MatchBook1
+
+**Live Application:**  
+https://matchbook-exchange-app.vercel.app
 
 ---
 
-## Deployment Guide (Free Tier)
-
-MatchBook builds into a **single Node.js service** (Express serves both `/api` and `client/dist`), avoiding CORS setup and free-tier cold-start mismatches.
-
-- **Render (recommended — 1-click via `render.yaml`):**
-  1. Push this repo to GitHub.
-  2. In Render, click **New → Blueprint** and select your repo (or **New → Web Service**).
-  3. Build Command: `npm run install:all && npm run build`
-  4. Start Command: `npm start`
-  5. Instance Type: **Free** → Deploy!
-- **Railway:** Connect GitHub repo, same build/start commands (`npm run install:all && npm run build` and `npm start`).
-
----
-
-## Interview Prep Notes
-
-1. **Why is a self-balancing ordered tree better than an array for price levels?**
-   Unsorted arrays require `O(N)` scans to find the best price. Sorted arrays give `O(log P)` lookup but `O(P)` shifts on insert/delete. An AVL tree keeps height strictly `O(log P)`, enabling fast inserts, deletes, best-price access, and sorted top-K depth snapshots.
-2. **Why FIFO at the same price level instead of arbitrary ordering?**
-   Price-time priority ensures fairness: the earliest trader willing to display liquidity at a price gets filled first. Arbitrary or LIFO ordering penalizes early liquidity providers and discourages resting limit orders.
-3. **How do you cancel an order in the middle of a queue without scanning it?**
-   Store a Hash Map (`orderId → orderNode`) pointing directly to the node inside the price level's Doubly-Linked List. Cancel performs `O(1)` hash lookup, `O(1)` pointer relinking (`prev.next = next`, `next.prev = prev`), and only deletes the price level from the AVL tree (`O(log P)`) if the queue becomes empty.
+<p align="center">
+  <strong>MatchBook — Understanding how electronic exchanges work, one order at a time.</strong>
+</p>
